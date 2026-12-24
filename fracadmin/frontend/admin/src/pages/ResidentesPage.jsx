@@ -1,34 +1,62 @@
 import { useEffect, useState, useCallback, useRef } from "react";
+import { createPortal } from "react-dom";
 import api from "../lib/api";
-import { calcDeuda, fmtMXN, CALLES, MESES, ANIOS, campoAnio, cuotaAnio } from "../lib/helpers";
+import { calcDeuda, fmtMXN, CALLES, MESES, ANIOS, campoAnio, cuotaMes, esCondonado, esConvenio, desglosarDeuda } from "../lib/helpers";
 
 const MESES_FULL = ["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
 const statusOf   = d => d<=0?"corriente":d<=700?"leve":"moroso";
 const badgeCls   = st => st==="corriente"?"badge green":st==="leve"?"badge amber":"badge red";
 const badgeLbl   = st => st==="corriente"?"Al corriente":st==="leve"?"Deuda leve":"Moroso";
 
+// El menú se dibuja en <body> con posición fija: dentro de la tarjeta de la lista
+// (overflow:hidden) se cortaba en las últimas filas.
+const MENU_ALTO = 125;
 function RowMenu({ onEdit, onDelete, onHistory }) {
-  const [open,setOpen] = useState(false);
-  const [openUp,setOpenUp] = useState(false);
-  const ref = useRef();
-  const btnRef = useRef();
-  useEffect(()=>{ const h=e=>{if(ref.current&&!ref.current.contains(e.target))setOpen(false);}; document.addEventListener("mousedown",h); return()=>document.removeEventListener("mousedown",h); },[]);
-  const handleOpen = () => {
-    if (!open && btnRef.current) {
-      const rect = btnRef.current.getBoundingClientRect();
-      setOpenUp(window.innerHeight - rect.bottom < 140);
-    }
-    setOpen(o=>!o);
+  const [pos,setPos] = useState(null);   // null = cerrado
+  const btnRef  = useRef();
+  const menuRef = useRef();
+
+  useEffect(()=>{
+    if(!pos) return;
+    const cerrar = () => setPos(null);
+    const fuera  = e => { if(!menuRef.current?.contains(e.target) && !btnRef.current?.contains(e.target)) cerrar(); };
+    document.addEventListener("mousedown",fuera);
+    window.addEventListener("scroll",cerrar,true);
+    window.addEventListener("resize",cerrar);
+    return ()=>{
+      document.removeEventListener("mousedown",fuera);
+      window.removeEventListener("scroll",cerrar,true);
+      window.removeEventListener("resize",cerrar);
+    };
+  },[pos]);
+
+  const alternar = () => {
+    if(pos) return setPos(null);
+    const b = btnRef.current.getBoundingClientRect();
+    const right = document.documentElement.clientWidth - b.right;
+    const haciaArriba = window.innerHeight - b.bottom < MENU_ALTO && b.top > MENU_ALTO;
+    setPos(haciaArriba ? { right, bottom: window.innerHeight - b.top + 4 } : { right, top: b.bottom + 4 });
   };
+
+  const opcion = (label, accion, peligro) => (
+    <button onClick={()=>{setPos(null);accion();}}
+            style={{ display:"block",width:"100%",textAlign:"left",padding:"9px 14px",fontSize:13,background:"none",border:"none",cursor:"pointer",fontFamily:"inherit",color:peligro?"var(--red)":"var(--text)" }}
+            onMouseOver={e=>e.currentTarget.style.background=peligro?"var(--red-bg)":"var(--surface2)"}
+            onMouseOut={e=>e.currentTarget.style.background="none"}>
+      {label}
+    </button>
+  );
+
   return (
-    <div ref={ref} style={{ position:"relative",display:"inline-block" }} onClick={e=>e.stopPropagation()}>
-      <button ref={btnRef} className="btn" style={{ padding:"3px 10px",fontSize:12 }} onClick={handleOpen}>⋯</button>
-      {open&&(
-        <div style={{ position:"absolute",right:0,[openUp?"bottom":"top"]:openUp?"100%":"100%",[openUp?"marginBottom":"marginTop"]:4,background:"var(--surface)",border:"0.5px solid var(--border2)",borderRadius:"var(--radius)",boxShadow:"0 4px 16px rgba(0,0,0,0.12)",zIndex:20,minWidth:150,overflow:"hidden",...(openUp?{bottom:"100%",top:"auto",marginBottom:4,marginTop:0}:{top:"100%",bottom:"auto",marginTop:4,marginBottom:0}) }}>
-          <button onClick={()=>{setOpen(false);onHistory();}} style={{ display:"block",width:"100%",textAlign:"left",padding:"9px 14px",fontSize:13,background:"none",border:"none",cursor:"pointer",fontFamily:"inherit",color:"var(--text)" }} onMouseOver={e=>e.currentTarget.style.background="var(--surface2)"} onMouseOut={e=>e.currentTarget.style.background="none"}>📋 Historial de pagos</button>
-          <button onClick={()=>{setOpen(false);onEdit();}} style={{ display:"block",width:"100%",textAlign:"left",padding:"9px 14px",fontSize:13,background:"none",border:"none",cursor:"pointer",fontFamily:"inherit",color:"var(--text)" }} onMouseOver={e=>e.currentTarget.style.background="var(--surface2)"} onMouseOut={e=>e.currentTarget.style.background="none"}>✏️ Editar</button>
-          <button onClick={()=>{setOpen(false);onDelete();}} style={{ display:"block",width:"100%",textAlign:"left",padding:"9px 14px",fontSize:13,background:"none",border:"none",cursor:"pointer",fontFamily:"inherit",color:"var(--red)" }} onMouseOver={e=>e.currentTarget.style.background="var(--red-bg)"} onMouseOut={e=>e.currentTarget.style.background="none"}>🗑 Eliminar</button>
-        </div>
+    <div style={{ display:"inline-block" }} onClick={e=>e.stopPropagation()}>
+      <button ref={btnRef} className="btn" style={{ padding:"3px 10px",fontSize:12 }} onClick={alternar}>⋯</button>
+      {pos&&createPortal(
+        <div ref={menuRef} style={{ position:"fixed",...pos,background:"var(--surface)",border:"0.5px solid var(--border2)",borderRadius:"var(--radius)",boxShadow:"0 4px 16px rgba(0,0,0,0.12)",zIndex:40,minWidth:170,overflow:"hidden" }}>
+          {opcion("📋 Historial de pagos",onHistory)}
+          {opcion("✏️ Editar",onEdit)}
+          {opcion("🗑 Eliminar",onDelete,true)}
+        </div>,
+        document.body
       )}
     </div>
   );
@@ -40,17 +68,22 @@ function PayGrid({ r, onRefresh }) {
   const [monto, setMonto]     = useState("400");
   const [metodo, setMetodo]   = useState("efectivo");
   const [saving, setSaving]   = useState(false);
+  const [error, setError]     = useState("");
   useEffect(() => { setData(r); }, [r]);
 
   const pagosDe = (anio) => data[campoAnio(anio)] || {};
 
   const cls = (v) => {
+    if (esCondonado(v)) return "empty";
+    if (esConvenio(v)) return "paid";
     if (v === "vacio") return "empty";
     if (v === "pendiente" || v === null || v === undefined) return "pending";
     if (typeof v === "number" && v > 0) return "paid";
     return "empty";
   };
   const txt = (v) => {
+    if (esCondonado(v)) return "C";
+    if (esConvenio(v)) return "Cv";
     if (v === "vacio") return "—";
     if (v === "pendiente" || v === null || v === undefined) return "✗";
     if (typeof v === "number" && v > 0) return "✓";
@@ -60,9 +93,20 @@ function PayGrid({ r, onRefresh }) {
   const handleCellClick = (anio, mes) => {
     const val = pagosDe(anio)[mes];
     if (val === "vacio") return;
+    if (esCondonado(val)) {
+      setError("");
+      setConfirm({ anio, mes, accion:"restaurar", label:`${MESES_FULL[mes]} ${anio}` });
+      return;
+    }
+    if (esConvenio(val)) {
+      setError("");
+      setConfirm({ anio, mes, accion:"anularConvenio", convenioId: val.split(":")[1], label:`${MESES_FULL[mes]} ${anio}` });
+      return;
+    }
     const isPaid = typeof val === "number" && val > 0;
-    setMonto(isPaid ? String(val) : String(cuotaAnio(anio)));
+    setMonto(isPaid ? String(val) : String(cuotaMes(anio, mes)));
     setMetodo("efectivo");
+    setError("");
     setConfirm({
       anio, mes,
       accion: isPaid ? "deshacer" : "pagar",
@@ -74,15 +118,21 @@ function PayGrid({ r, onRefresh }) {
   const doToggle = async () => {
     if (!confirm) return;
     setSaving(true);
+    setError("");
     try {
-      const { data: updated } = await api.patch(
-        `/api/residents/${data.id}/toggle-pago`,
-        { anio: confirm.anio, mes: confirm.mes, accion: confirm.accion, monto: Number(monto) || cuotaAnio(confirm.anio), metodo }
-      );
+      const { data: updated } = confirm.accion === "anularConvenio"
+        ? await api.patch(`/api/residents/${data.id}/convenio/${confirm.convenioId}/anular`)
+        : confirm.accion === "restaurar"
+        ? await api.patch(`/api/residents/${data.id}/condonar`,
+            { accion: "restaurar", meses: [{ anio: confirm.anio, mes: confirm.mes }] })
+        : await api.patch(
+            `/api/residents/${data.id}/toggle-pago`,
+            { anio: confirm.anio, mes: confirm.mes, accion: confirm.accion, monto: Number(monto) || cuotaMes(confirm.anio, confirm.mes), metodo }
+          );
       setData(updated);
       if (onRefresh) onRefresh(updated);
       setConfirm(null);
-    } catch (e) { console.error(e); }
+    } catch (e) { console.error(e); setError(e.response?.data?.error || "Error al guardar"); }
     finally { setSaving(false); }
   };
 
@@ -93,7 +143,7 @@ function PayGrid({ r, onRefresh }) {
     return (
       <td className={c}
           style={{ cursor: isVacio ? "default" : "pointer" }}
-          title={isVacio ? "" : isPaid ? "Clic para deshacer pago" : "Clic para registrar pago"}
+          title={isVacio ? "" : esCondonado(val) ? "Deuda eliminada · Clic para restaurarla" : esConvenio(val) ? "Liquidado por convenio · Clic para anularlo" : isPaid ? "Clic para deshacer pago" : "Clic para registrar pago"}
           onClick={() => !isVacio && handleCellClick(anio, mes)}>
         {txt(val)}
       </td>
@@ -116,7 +166,7 @@ function PayGrid({ r, onRefresh }) {
             {idx === 0 ? (
               <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center" }}>
                 <div className="pay-year">{anio}</div>
-                <div style={{ fontSize:10, color:"var(--text3)" }}>Toca ✗ para registrar · ✓ para deshacer</div>
+                <div style={{ fontSize:10, color:"var(--text3)" }}>Toca ✗ para registrar · ✓ para deshacer · C = deuda eliminada · Cv = convenio</div>
               </div>
             ) : (
               <div className="pay-year" style={{ marginTop:8 }}>{anio}</div>
@@ -132,7 +182,35 @@ function PayGrid({ r, onRefresh }) {
       {confirm && (
         <div style={{ position:"fixed",inset:0,background:"rgba(0,0,0,0.4)",zIndex:60,display:"flex",alignItems:"center",justifyContent:"center",padding:"1rem" }}>
           <div style={{ background:"var(--surface)",borderRadius:"var(--radius-lg)",padding:"1.5rem",width:"100%",maxWidth:380,boxShadow:"0 8px 32px rgba(0,0,0,0.2)" }}>
-            {confirm.accion === "pagar" ? (
+            {error && <div className="alert error" style={{ marginBottom:12 }}>{error}</div>}
+            {confirm.accion === "anularConvenio" ? (
+              <>
+                <div style={{ fontSize:15,fontWeight:700,marginBottom:6 }}>↩ Anular convenio #{confirm.convenioId}</div>
+                <div style={{ fontSize:13,color:"var(--text2)",marginBottom:16,lineHeight:1.5 }}>
+                  <strong>{confirm.label}</strong> se liquidó con este convenio. Si lo anulas, vuelve la deuda de
+                  <strong> todos los meses incluidos</strong> y la deuda extra, y se elimina el ingreso en Finanzas.
+                </div>
+                <div style={{ display:"flex",gap:8 }}>
+                  <button className="btn" style={{ flex:1,justifyContent:"center" }} onClick={() => setConfirm(null)}>Cancelar</button>
+                  <button className="btn red" style={{ flex:1,justifyContent:"center" }} onClick={doToggle} disabled={saving}>
+                    {saving ? "Anulando..." : "Sí, anular convenio"}
+                  </button>
+                </div>
+              </>
+            ) : confirm.accion === "restaurar" ? (
+              <>
+                <div style={{ fontSize:15,fontWeight:700,marginBottom:6 }}>↩ Restaurar deuda — {confirm.label}</div>
+                <div style={{ fontSize:13,color:"var(--text2)",marginBottom:16,lineHeight:1.5 }}>
+                  La deuda de <strong>{confirm.label}</strong> fue eliminada. ¿Quieres volver a cobrarla?
+                </div>
+                <div style={{ display:"flex",gap:8 }}>
+                  <button className="btn" style={{ flex:1,justifyContent:"center" }} onClick={() => setConfirm(null)}>Cancelar</button>
+                  <button className="btn primary" style={{ flex:1,justifyContent:"center" }} onClick={doToggle} disabled={saving}>
+                    {saving ? "Restaurando..." : "↩ Restaurar deuda"}
+                  </button>
+                </div>
+              </>
+            ) : confirm.accion === "pagar" ? (
               <>
                 <div style={{ fontSize:15,fontWeight:700,marginBottom:6 }}>✅ Registrar pago — {confirm.label}</div>
                 <div style={{ fontSize:13,color:"var(--text2)",marginBottom:14,lineHeight:1.5 }}>
@@ -148,7 +226,7 @@ function PayGrid({ r, onRefresh }) {
                            onKeyDown={e => e.key==="Enter" && doToggle()}
                            style={{ ...inp, paddingLeft:26 }}/>
                   </div>
-                  <div style={{ fontSize:11,color:"var(--text3)",marginTop:4 }}>Mensualidad estándar: $400 MXN</div>
+                  <div style={{ fontSize:11,color:"var(--text3)",marginTop:4 }}>Cuota de este mes: {fmtMXN(cuotaMes(confirm.anio, confirm.mes))} MXN</div>
                 </div>
                 <div style={{ marginBottom:16 }}>
                   <label style={{ display:"block",fontSize:11,fontWeight:600,color:"var(--text2)",marginBottom:6 }}>Método de pago</label>
@@ -187,6 +265,181 @@ function PayGrid({ r, onRefresh }) {
   );
 }
 
+// ── Modal eliminar deuda ───────────────────────────────────────
+// modo "total": elimina todo lo listado · modo "meses": solo lo seleccionado
+function EliminarDeudaModal({ resident, modo, onClose, onSaved }) {
+  const [deuda] = useState(() => desglosarDeuda(resident));
+  const esTotal = modo === "total";
+  const [sel,setSel]         = useState(() => new Set());
+  const [loading,setLoading] = useState(false);
+  const [error,setError]     = useState("");
+
+  const conceptos = [
+    ...deuda.meses.map(m => ({ ...m, key:`${m.anio}-${m.mes}`, label:`${MESES_FULL[m.mes]} ${m.anio}` })),
+    ...(deuda.extra > 0 ? [{ key:"extra", label:"Deuda extra", monto:deuda.extra, parcial:0 }] : []),
+  ];
+  const elegidos = esTotal ? conceptos : conceptos.filter(c => sel.has(c.key));
+  const monto    = elegidos.reduce((s,c) => s+c.monto, 0);
+  const conExtra = elegidos.some(c => c.key === "extra");
+
+  const toggle = key => setSel(prev => {
+    const n = new Set(prev);
+    if (n.has(key)) n.delete(key); else n.add(key);
+    return n;
+  });
+
+  const eliminar = async () => {
+    setLoading(true); setError("");
+    try {
+      const { data } = await api.patch(`/api/residents/${resident.id}/condonar`, {
+        accion: "condonar",
+        meses: elegidos.filter(c => c.key !== "extra").map(({ anio,mes }) => ({ anio,mes })),
+        deuda_extra: conExtra,
+      });
+      onSaved(data, monto);
+    } catch (err) {
+      setError(err.response?.data?.error || "Error al eliminar la deuda");
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div style={{ position:"fixed",inset:0,background:"rgba(0,0,0,0.4)",zIndex:60,display:"flex",alignItems:"center",justifyContent:"center",padding:"1rem" }}>
+      <div style={{ background:"var(--surface)",borderRadius:"var(--radius-lg)",padding:"1.5rem",width:"100%",maxWidth:420,boxShadow:"0 8px 32px rgba(0,0,0,0.2)",maxHeight:"90vh",display:"flex",flexDirection:"column",boxSizing:"border-box" }}>
+        <div style={{ fontSize:16,fontWeight:600,marginBottom:6 }}>{esTotal ? "Eliminar deuda total" : "Eliminar deuda por mes"}</div>
+        <p style={{ fontSize:13,color:"var(--text2)",marginBottom:12,lineHeight:1.5 }}>
+          {esTotal ? "Se eliminará toda la deuda de " : "Selecciona qué deuda eliminar de "}
+          <strong>{resident.residente.split("/")[0].trim()}</strong> · {resident.calle} L{resident.lote}.
+          No se registra como pago ni como ingreso en Finanzas.
+        </p>
+        {error && <div className="alert error" style={{ marginBottom:12 }}>{error}</div>}
+
+        {!esTotal && conceptos.length > 1 && (
+          <button type="button" className="btn" style={{ alignSelf:"flex-start",fontSize:12,padding:"4px 10px",marginBottom:8 }}
+                  onClick={() => setSel(sel.size === conceptos.length ? new Set() : new Set(conceptos.map(c => c.key)))}>
+            {sel.size === conceptos.length ? "Quitar selección" : "Seleccionar todos"}
+          </button>
+        )}
+
+        <div style={{ overflowY:"auto",border:"0.5px solid var(--border2)",borderRadius:8,marginBottom:12 }}>
+          {conceptos.map(c => (
+            <label key={c.key} style={{ display:"flex",alignItems:"center",gap:10,padding:"9px 12px",fontSize:13,borderBottom:"0.5px solid var(--border)",cursor:esTotal?"default":"pointer" }}>
+              {!esTotal && <input type="checkbox" checked={sel.has(c.key)} onChange={() => toggle(c.key)}/>}
+              <span style={{ flex:1 }}>
+                {c.label}
+                {c.parcial > 0 && <span style={{ fontSize:11,color:"var(--text3)" }}> · ya pagó {fmtMXN(c.parcial)}</span>}
+              </span>
+              <span style={{ fontWeight:600,color:"var(--red)" }}>{fmtMXN(c.monto)}</span>
+            </label>
+          ))}
+        </div>
+
+        <div style={{ display:"flex",justifyContent:"space-between",fontSize:14,fontWeight:600,marginBottom:8 }}>
+          <span>Total a eliminar</span><span>{fmtMXN(monto)}</span>
+        </div>
+        <p style={{ fontSize:11,color:"var(--text3)",marginBottom:14,lineHeight:1.5 }}>
+          Los meses quedan marcados con C en la cuadrícula; tócalos para restaurar la deuda.
+          {conExtra && " La deuda extra no se restaura desde ahí: tendrías que capturarla de nuevo en Editar."}
+        </p>
+        <div style={{ display:"flex",gap:8 }}>
+          <button className="btn" style={{ flex:1,justifyContent:"center" }} onClick={onClose} disabled={loading}>Cancelar</button>
+          <button className="btn red" style={{ flex:1,justifyContent:"center" }} onClick={eliminar} disabled={loading || elegidos.length === 0}>
+            {loading ? "Eliminando..." : "Sí, eliminar deuda"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Modal convenio ─────────────────────────────────────────────
+// El residente paga una parte de toda su deuda y se le perdona el resto.
+function ConvenioModal({ resident, onClose, onSaved }) {
+  const [deuda] = useState(() => desglosarDeuda(resident));
+  const [monto,setMonto]     = useState("");
+  const [metodo,setMetodo]   = useState("efectivo");
+  const [notas,setNotas]     = useState("");
+  const [loading,setLoading] = useState(false);
+  const [error,setError]     = useState("");
+
+  const pago   = Number(monto) || 0;
+  const valido = pago > 0 && pago <= deuda.total;
+  const IS = { width:"100%",padding:"9px 10px",borderRadius:8,border:"0.5px solid var(--border2)",fontSize:14,fontFamily:"inherit",outline:"none",boxSizing:"border-box",background:"var(--surface)",color:"var(--text)" };
+  const LS = { display:"block",fontSize:11,fontWeight:600,color:"var(--text2)",marginBottom:6 };
+  const fila = (label,valor,color) => (
+    <div style={{ display:"flex",justifyContent:"space-between",fontSize:13,padding:"4px 0" }}>
+      <span style={{ color:"var(--text2)" }}>{label}</span><strong style={{ color }}>{valor}</strong>
+    </div>
+  );
+
+  const guardar = async () => {
+    if (!valido || loading) return;
+    setLoading(true); setError("");
+    try {
+      const { data } = await api.post(`/api/residents/${resident.id}/convenio`,
+        { monto: pago, metodo, notas: notas.trim(), deuda: deuda.total });
+      onSaved(data);
+    } catch (err) {
+      setError(err.response?.data?.error || "Error al registrar el convenio");
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div style={{ position:"fixed",inset:0,background:"rgba(0,0,0,0.4)",zIndex:60,display:"flex",alignItems:"center",justifyContent:"center",padding:"1rem" }}>
+      <div style={{ background:"var(--surface)",borderRadius:"var(--radius-lg)",padding:"1.5rem",width:"100%",maxWidth:420,boxShadow:"0 8px 32px rgba(0,0,0,0.2)",maxHeight:"90vh",overflowY:"auto",boxSizing:"border-box" }}>
+        <div style={{ fontSize:16,fontWeight:600,marginBottom:6 }}>🤝 Registrar convenio</div>
+        <p style={{ fontSize:13,color:"var(--text2)",marginBottom:12,lineHeight:1.5 }}>
+          <strong>{resident.residente.split("/")[0].trim()}</strong> · {resident.calle} L{resident.lote}.
+          Paga una parte, se perdona el resto y deja de aparecer como moroso.
+        </p>
+        {error && <div className="alert error" style={{ marginBottom:12 }}>{error}</div>}
+
+        <div style={{ marginBottom:14 }}>
+          <label style={LS} htmlFor="convenio-monto">Monto que paga el residente (MXN)</label>
+          <input id="convenio-monto" autoFocus type="number" min="1" max={deuda.total} step="0.01" value={monto}
+                 onChange={e => setMonto(e.target.value)} onKeyDown={e => e.key === "Enter" && guardar()} style={IS}/>
+          {pago > deuda.total && <div style={{ fontSize:11,color:"var(--red)",marginTop:4 }}>No puede ser mayor a la deuda.</div>}
+        </div>
+
+        <div style={{ background:"var(--surface2)",borderRadius:8,padding:"8px 12px",marginBottom:14 }}>
+          {fila(`Deuda actual (${deuda.meses.length} mes${deuda.meses.length === 1 ? "" : "es"}${deuda.extra > 0 ? " + deuda extra" : ""})`, fmtMXN(deuda.total), "var(--red)")}
+          {fila("Paga hoy", fmtMXN(pago), "var(--green)")}
+          {fila("Se perdona", fmtMXN(Math.max(0, deuda.total - pago)))}
+        </div>
+
+        <div style={{ marginBottom:14 }}>
+          <span style={LS}>Método de pago</span>
+          <div style={{ display:"flex",gap:6 }}>
+            {[["efectivo","💵 Efectivo"],["debito","💳 Débito"],["transferencia","📱 Transferencia"]].map(([v,label]) => (
+              <button key={v} type="button" onClick={() => setMetodo(v)}
+                      style={{ flex:1,padding:"8px 4px",borderRadius:8,fontSize:12,fontWeight:metodo===v?700:400,cursor:"pointer",fontFamily:"inherit",border:`1.5px solid ${metodo===v?"var(--blue)":"var(--border2)"}`,background:metodo===v?"var(--blue-bg)":"var(--surface)",color:metodo===v?"var(--blue-text)":"var(--text2)" }}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div style={{ marginBottom:14 }}>
+          <label style={LS} htmlFor="convenio-notas">Notas (opcional)</label>
+          <textarea id="convenio-notas" rows={2} value={notas} onChange={e => setNotas(e.target.value)}
+                    placeholder="Ej: acordado en asamblea" style={{ ...IS,fontSize:13,resize:"none" }}/>
+        </div>
+
+        <p style={{ fontSize:11,color:"var(--text3)",marginBottom:14,lineHeight:1.5 }}>
+          El pago entra a Finanzas con fecha de hoy. Los meses quedan marcados con Cv en la cuadrícula; toca uno para anular el convenio.
+        </p>
+        <div style={{ display:"flex",gap:8 }}>
+          <button className="btn" style={{ flex:1,justifyContent:"center" }} onClick={onClose} disabled={loading}>Cancelar</button>
+          <button className="btn primary" style={{ flex:1,justifyContent:"center" }} onClick={guardar} disabled={loading || !valido}>
+            {loading ? "Guardando..." : "Registrar convenio"}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ── Modal Historial de Pagos ───────────────────────────────────
 function HistorialModal({ residentId, onClose }) {
   const [data, setData]         = useState(null);
@@ -197,7 +450,8 @@ function HistorialModal({ residentId, onClose }) {
     Promise.all([
       api.get(`/api/residents/${residentId}/historial`),
       api.get(`/api/residents/${residentId}/pagos-manuales`).catch(() => ({ data: [] })),
-    ]).then(([histRes, manualRes]) => {
+      api.get(`/api/residents/${residentId}/convenios`).catch(() => ({ data: [] })),
+    ]).then(([histRes, manualRes, convRes]) => {
       const historial = histRes.data;
       // Combinar pagos de comprobantes con pagos manuales de finanzas
       const manuales = (manualRes.data || []).map(m => ({
@@ -219,7 +473,7 @@ function HistorialModal({ residentId, onClose }) {
         if (Number(b.anio) !== Number(a.anio)) return Number(b.anio) - Number(a.anio);
         return Number(b.mes) - Number(a.mes);
       });
-      setData({ ...historial, pagos: todosPagos });
+      setData({ ...historial, pagos: todosPagos, convenios: convRes.data || [] });
     }).catch(console.error).finally(() => setLoading(false));
   }, [residentId]);
 
@@ -258,6 +512,18 @@ function HistorialModal({ residentId, onClose }) {
 
         {/* Contenido */}
         <div style={{ overflowY:"auto",flex:1 }}>
+          {data?.convenios?.map(c => (
+            <div key={c.id} style={{ display:"flex",justifyContent:"space-between",alignItems:"center",gap:12,padding:"10px 20px",borderBottom:"0.5px solid var(--border)",fontSize:13,opacity:c.status==="anulado"?0.6:1 }}>
+              <div>
+                <strong>🤝 Convenio #{c.id}</strong> · {c.fecha}
+                <div style={{ fontSize:12,color:"var(--text2)",marginTop:2 }}>
+                  Debía {fmtMXN(c.deuda_original)} · pagó {fmtMXN(c.monto_pagado)} ({c.metodo}) · se perdonó {fmtMXN(c.deuda_original - c.monto_pagado)}
+                </div>
+                {c.notas && <div style={{ fontSize:11,color:"var(--text3)",marginTop:2 }}>{c.notas}</div>}
+              </div>
+              <span className={c.status==="activo"?"badge green":"badge red"}>{c.status==="activo"?"Liquidado":"Anulado"}</span>
+            </div>
+          ))}
           {loading ? (
             <div style={{ padding:"3rem",textAlign:"center",color:"var(--text2)" }}>Cargando historial...</div>
           ) : data?.pagos?.length === 0 ? (
@@ -467,6 +733,7 @@ export default function ResidentesPage() {
   const [deleteTarget,setDelete]       = useState(null);
   const [multiPropFilter,setMultiPropFilter] = useState("");
   const [historialId,setHistorial]     = useState(null);
+  const [deudaModal,setDeudaModal]     = useState(null); // null | "total" | "meses" | "convenio"
   const [toast,setToast]               = useState(null);
   const [delLoading,setDelLoading]     = useState(false);
 
@@ -552,6 +819,9 @@ export default function ResidentesPage() {
                 <svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14"><path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347m-5.421 7.403h-.004a9.87 9.87 0 0 1-5.031-1.378l-.361-.214-3.741.982.998-3.648-.235-.374a9.86 9.86 0 0 1-1.51-5.26c.001-5.45 4.436-9.884 9.888-9.884 2.64 0 5.122 1.03 6.988 2.898a9.825 9.825 0 0 1 2.893 6.994c-.003 5.45-4.437 9.884-9.885 9.884m8.413-18.297A11.815 11.815 0 0 0 12.05 0C5.495 0 .16 5.335.157 11.892c0 2.096.547 4.142 1.588 5.945L.057 24l6.305-1.654a11.882 11.882 0 0 0 5.683 1.448h.005c6.554 0 11.89-5.335 11.893-11.893a11.821 11.821 0 0 0-3.48-8.413z"/></svg>
                 Copiar notificación WhatsApp
               </button>
+              <button className="btn primary" onClick={()=>setDeudaModal("convenio")}>🤝 Convenio</button>
+              <button className="btn" onClick={()=>setDeudaModal("meses")}>Eliminar deuda por mes</button>
+              <button className="btn red" onClick={()=>setDeudaModal("total")}>🗑 Eliminar deuda total</button>
             </div>
           )}
         </div>
@@ -625,6 +895,16 @@ export default function ResidentesPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {deudaModal==="convenio"&&selected&&(
+        <ConvenioModal resident={selected} onClose={()=>setDeudaModal(null)}
+          onSaved={(updated)=>{ setDeudaModal(null); setSelected(updated); setResidents(prev=>prev.map(r=>r.id===updated.id?updated:r)); showToast("Convenio registrado · Deuda liquidada"); }}/>
+      )}
+
+      {(deudaModal==="total"||deudaModal==="meses")&&selected&&(
+        <EliminarDeudaModal resident={selected} modo={deudaModal} onClose={()=>setDeudaModal(null)}
+          onSaved={(updated,monto)=>{ setDeudaModal(null); setSelected(updated); setResidents(prev=>prev.map(r=>r.id===updated.id?updated:r)); showToast(`Deuda eliminada: ${fmtMXN(monto)}`); }}/>
       )}
 
       {historialId && <HistorialModal residentId={historialId} onClose={()=>setHistorial(null)}/>}

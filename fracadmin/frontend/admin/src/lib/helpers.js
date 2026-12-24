@@ -10,6 +10,16 @@ export const CUOTAS = { 2025: 350, 2026: 400, 2027: 400 };
 export const campoAnio = (anio) => `pagos${String(anio).slice(-2)}`;
 export const cuotaAnio = (anio) => CUOTAS[Number(anio)] ?? 400;
 
+// Cuota de un mes específico (mes en base 0). Enero-marzo 2026 = $350.
+export const cuotaMes = (anio, mes) =>
+  Number(anio) === 2026 && Number(mes) <= 2 ? 350 : cuotaAnio(anio);
+
+// Mes con deuda eliminada: "condonado" o "condonado:<pago parcial>"
+export const esCondonado = (v) => typeof v === "string" && v.startsWith("condonado");
+
+// Mes liquidado por convenio: "convenio:<id del convenio>"
+export const esConvenio = (v) => typeof v === "string" && v.startsWith("convenio:");
+
 // Meses vencidos de `anio`: año pasado → 12, año actual → mes actual, futuro → 0
 export function mesesVencidos(anio, now = new Date()) {
   const y = now.getFullYear();
@@ -18,19 +28,25 @@ export function mesesVencidos(anio, now = new Date()) {
   return 0;
 }
 
-export function calcDeuda(r) {
-  let total = 0;
+// Regla única de deuda (igual que backend/lib/anios.js). Cuenta como deuda:
+// "pendiente", celda vacía (null / sin registro) y la diferencia de pagos parciales.
+// No cuenta: "vacio", "condonado…", "convenio:<id>" ni propiedades pausadas.
+export function desglosarDeuda(r) {
+  if (r.pausado) return { meses: [], extra: 0, total: 0 };
+  const meses = [];
   for (const anio of ANIOS) {
     const pagos = r[campoAnio(anio)] || {};
-    const cuota = cuotaAnio(anio);
-    const limite = mesesVencidos(anio);
-    for (let m = 0; m < limite; m++) {
-      if (pagos[m] === "pendiente") total += cuota;
+    for (let mes = 0; mes < mesesVencidos(anio); mes++) {
+      const v = pagos[mes], cuota = cuotaMes(anio, mes);
+      if (v === "pendiente" || v === null || v === undefined) meses.push({ anio, mes, monto: cuota, parcial: 0 });
+      else if (typeof v === "number" && v < cuota)            meses.push({ anio, mes, monto: cuota - v, parcial: v });
     }
   }
-  total += Number(r.deuda_extra || r.deudaExtra || 0);
-  return total;
+  const extra = Number(r.deuda_extra || r.deudaExtra || 0);
+  return { meses, extra, total: meses.reduce((s, m) => s + m.monto, 0) + extra };
 }
+
+export const calcDeuda = (r) => desglosarDeuda(r).total;
 
 export function statusOf(deuda) {
   if (deuda <= 0)   return "corriente";

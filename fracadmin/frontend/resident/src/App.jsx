@@ -81,7 +81,8 @@ function calcPagados(rd) {
   const pagados = new Set();
   for (const anio of ANIOS_PAGO) {
     const p = rd[`pagos${String(anio).slice(-2)}`]||{};
-    for (let m=0;m<12;m++) if(typeof p[m]==="number" && p[m]>0) pagados.add(`${m+1}-${anio}`);
+    // Los meses condonados o liquidados por convenio ya no se deben pagar
+    for (let m=0;m<12;m++) if((typeof p[m]==="number" && p[m]>0) || /^(condonado|convenio:)/.test(p[m]||"")) pagados.add(`${m+1}-${anio}`);
   }
   return pagados;
 }
