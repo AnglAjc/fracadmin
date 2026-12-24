@@ -12,7 +12,8 @@
     "db:migrate3": "node db/migrate_v3.js",
     "db:migrate4": "node db/migrate_v4.js",
     "db:migrate5": "node db/migrate_v5.js",
-    "db:migrate6": "node db/migrate_v6.js"
+    "db:migrate6": "node db/migrate_v6.js",
+    "db:migrate7": "node db/migrate_v7.js"
   },
   "dependencies": {
     "express": "^4.18.2",

@@ -2,50 +2,10 @@ const router = require("express").Router();
 const pool   = require("../db/pool");
 const requireAuth = require("../middleware/requireAuth");
 const whatsappSvc = require("../services/whatsapp");
-const { ANIOS, campoAnio, cuotaAnio, mesesVencidos } = require("../lib/anios");
+const { desglosarDeuda } = require("../lib/anios");
 
-// ---------------------------------------------------------------------------
-// calcDeuda — versión corregida
-//
-// Reglas:
-//   • Un slot "pendiente" → debe cobrar la cuota completa del año.
-//   • Un slot null/undefined → mes pasado sin registro → cuenta como deuda.
-//   • Un slot numérico < cuota → pago parcial → cobra la diferencia.
-//   • Un slot numérico >= cuota → pagado, sin deuda.
-//   • Un slot "vacio" → lote desocupado, no cobra.
-//   • pausado = true → sin deuda.
-//
-// Cuotas por año: ver lib/anios.js (2025 = $350, 2026 = $400, 2027 = $400)
-//
-// Meses que cuentan como deuda por año (mesesVencidos):
-//   • años anteriores al actual → los 12 meses
-//   • año actual               → hasta el mes actual, exclusive
-//   • años futuros             → ninguno (pagos adelantados)
-// ---------------------------------------------------------------------------
-function calcDeuda(r, now = new Date()) {
-  if (r.pausado) return 0;
-
-  let deuda = 0;
-
-  for (const anio of ANIOS) {
-    const cuota  = cuotaAnio(anio);
-    const pagos  = r[campoAnio(anio)] || {};
-    const limite = mesesVencidos(anio, now);
-    for (let m = 0; m < limite; m++) {
-      const v = pagos[m];
-      if (v === "vacio") continue;                        // desocupado
-      if (v === "pendiente" || v === null || v === undefined) {
-        deuda += cuota;                                   // sin pago
-      } else if (typeof v === "number" && v < cuota) {
-        deuda += (cuota - v);                             // pago parcial
-      }
-      // v >= cuota → pagado completo, sin deuda
-    }
-  }
-
-  deuda += Number(r.deuda_extra || 0);
-  return deuda;
-}
+// Las reglas de qué cuenta como deuda están en lib/anios.js (desglosarDeuda)
+const calcDeuda = (r) => desglosarDeuda(r).total;
 
 // GET /api/admin/dashboard
 router.get("/dashboard", requireAuth, async (req, res) => {
